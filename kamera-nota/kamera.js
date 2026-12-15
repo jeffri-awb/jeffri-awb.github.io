@@ -59,7 +59,14 @@
    (2) penyimpanan macet, penuh, atau tidak bisa dibuka dilaporkan SEKALI per halaman ke Portal (doPost nota-galat) →
        Log › Gagal "Menyimpan foto di HP". Isinya hanya nama galat dan angka: tahap, antrean pernah terbaca, jumlah tab Kamera
        nota v10 lain yang terbuka (BroadcastChannel 'kamera-nota-tab'), pemakaian/jatah penyimpanan situs (MB), RAM HP (GB),
-       detik sejak halaman dibuka. Tanpa foto, faktur, atau isi antrean. Gagal melapor = diam. */
+       detik sejak halaman dibuka. Tanpa foto, faktur, atau isi antrean. Gagal melapor = diam.
+   v11 (14 Des 2026, audit penuh Portal IS-02): LogGalat 26 Nov–12 Des mencatat 214 laporan "Memori HP penuh saat menulis
+   (AbortError)" dari 6 HP cabang, padahal pemakaian situs di baris yang sama 0–9 MB dari 1000 MB. Tulisan yang ditolak di
+   koneksi baru tanpa QuotaExceededError dulu langsung disebut "memori HP penuh" dan admin disuruh menghapus video WhatsApp.
+   Kini "penuh" hanya bila galatnya QuotaExceededError atau pemakaian situs ≥ 90% jatahnya (navigator.storage.estimate);
+   selain itu "Penyimpanan foto di HP ini macet" tanpa suruhan menghapus, dilaporkan sebab macet tahap tulis. Perilakunya
+   sama (foto baru tetap dikirim langsung, foto di HP menunggu). Laporan membawa ringkasan perangkat (ua: OS, model, peramban
+   dan versi utamanya) supaya merek HP terlihat di Log. */
 (() => {
   const UJI = window.__ujiKameraNota || {};            // hanya diisi uji otomatis, untuk memperpendek jeda
   const $ = id => document.getElementById(id);
@@ -151,7 +158,10 @@
   const KARTU_MACET = ['Penyimpanan foto di HP ini macet',
     'Foto tetap bisa diambil dan langsung dikirim. Supaya lancar lagi, tutup tab Kamera nota yang lain, lalu muat ulang halaman ini.'];
   const KIRIM_MACET = 'Penyimpanan HP macet: foto dikirim langsung';
-  const VERSI_KAMERA = 'k10', KANAL_TAB = 'kamera-nota-tab', TUNGGU_TAB = UJI.tungguTab || 500;
+  /* v11 (IS-02): tulisan ditolak tanpa bukti memori penuh = macet, bukan penuh; tanpa suruhan menghapus video */
+  const BELUM_HAPUS_MACET = 'Belum bisa dihapus: penyimpanan foto di HP ini macet. Coba lagi sebentar lagi.';
+  const PENUH_BATAS = 0.9;                             // pemakaian situs ≥ 90% jatahnya = memori HP penuh
+  const VERSI_KAMERA = 'k11', KANAL_TAB = 'kamera-nota-tab', TUNGGU_TAB = UJI.tungguTab || 500;
 
   const S = {
     p: null,                       // fragmen yang sudah diperiksa (v=2 atau v=3)
@@ -381,8 +391,10 @@
      (v6 K3: halaman minta dimuat ulang); terbaca = isi antrean pernah terbaca utuh di halaman ini. */
   /* penuh (G3-K3-01): tulisan terakhir ke IndexedDB ditolak pada koneksi yang sehat (memori HP penuh); hilang lagi begitu
      ada put yang berhasil */
+  /* penuhPasti (v11, IS-02): penolakan itu memang karena memori penuh (QuotaExceededError, atau pemakaian situs ≥ 90%).
+     false = penyimpanan macet: perilakunya sama dengan penuh, kalimatnya tidak menyuruh mengosongkan memori HP. */
   /* sebabBuka (v10): kenapa pembukaan terakhir gagal ('waktu' | 'blokir' | nama galat | 'tidak-ada'), untuk laporan */
-  const DB = {db: null, buka: null, pernah: false, rusak: false, terbaca: false, penuh: false, sebabBuka: ''};
+  const DB = {db: null, buka: null, pernah: false, rusak: false, terbaca: false, penuh: false, penuhPasti: false, sebabBuka: ''};
   function idbBuka() {
     if (DB.buka) return DB.buka;
     DB.buka = new Promise(res => {
@@ -457,8 +469,18 @@
      galat transaksi pada koneksi yang baru berhasil dibuka (dipanggil hanya untuk percobaan itu). */
   function catatPenuh(mode, e, koneksiBaru) {
     if (mode === 'readwrite' && !!e && (e.name === 'QuotaExceededError' || (koneksiBaru && !!e.dariTransaksi))) {
+      const sudahPasti = DB.penuh && DB.penuhPasti;           // penolakan berikutnya tidak menghapus kepastian yang sudah ada
       DB.penuh = true;
-      laporGalat('penuh', 'tulis', e);                         // v10: sekali per halaman
+      /* v11 (IS-02): hanya QuotaExceededError yang pasti penuh. Galat transaksi lain (AbortError tanpa t.error) dicek ke
+         pemakaian situs: ≥ 90% jatahnya = penuh, selain itu (atau tidak diketahui) = macet. Dilapor sekali per sebab. */
+      if (e.name === 'QuotaExceededError') { DB.penuhPasti = true; laporGalat('penuh', 'tulis', e); return; }
+      if (sudahPasti) return;
+      DB.penuhPasti = false;
+      ukurSimpan().then(u => {
+        const pasti = u.jatah > 0 && u.pakai >= 0 && u.pakai / u.jatah >= PENUH_BATAS;
+        if (pasti && DB.penuh && !DB.penuhPasti) { DB.penuhPasti = true; if (S.p) segarkan(); }
+        laporGalat(pasti ? 'penuh' : 'macet', 'tulis', e);
+      });
     }
   }
   /* v6 K3: koneksi putus → lepas, buka koneksi baru, ulangi SEKALI (pekerjaannya satu transaksi: yang batal tidak menulis
@@ -787,9 +809,13 @@
     const nTinggal = S.antre.filter(x => x.jenis === 'foto' && tertinggal(x) && !umurLewat(x)).length;
     /* G3-K3-01: memori HP penuh — foto di HP menunggu (pengirim butuh menulis ke HP), foto baru dikirim langsung */
     const penuh = DB.penuh && !DB.rusak && !S.tokenMati, nPenuh = penuh ? antreSendiri().filter(x => x.jenis === 'foto').length : 0;
-    if (penuh) {
+    if (penuh && DB.penuhPasti) {
       baris.push(nPenuh ? ['bahaya', 'Memori HP penuh: ' + nPenuh + ' foto di HP ini menunggu dikirim. Kosongkan sedikit memori HP ' +
         '(misalnya video WhatsApp); foto baru tetap dikirim langsung.'] : ['', 'Memori HP penuh: foto dikirim langsung.']);
+    } else if (penuh) {
+      /* v11 (IS-02): tanpa bukti memori penuh: macet, tanpa suruhan menghapus */
+      baris.push(nPenuh ? ['bahaya', 'Penyimpanan foto di HP ini macet: ' + nPenuh + ' foto di HP ini menunggu dikirim. Foto baru tetap dikirim langsung.']
+        : ['', 'Penyimpanan foto di HP ini macet: foto dikirim langsung.']);
     }
     if (nKirim && !DB.rusak && !DB.penuh) baris.push(['', nKirim + ' foto faktur lain sedang dikirim dari halaman ini.']);   // rusak: kartu menjelaskan
     if (nCabang) baris.push(['', nCabang + ' foto cabang lain menunggu dikirim. Terkirim saat foto nota cabang itu dibuka dari Portal.']);
@@ -1384,7 +1410,7 @@
     $('kirim-img').alt = NAMA[apa] + ' ' + S.p.f;
     $('kirim-img').src = url;
     $('kirim-img').hidden = false;
-    langkah(1, 'beres', penuh ? KIRIM_PENUH : DB.rusak ? KIRIM_MACET : sumber === 'kamera' && apa === 'nota' ? 'Foto dirapikan sesuai kotak' : 'Foto dirapikan');
+    langkah(1, 'beres', penuh ? (DB.penuhPasti ? KIRIM_PENUH : KIRIM_MACET) : DB.rusak ? KIRIM_MACET : sumber === 'kamera' && apa === 'nota' ? 'Foto dirapikan sesuai kotak' : 'Foto dirapikan');
     kirim();
   }
   function bacaGambar(berkas) {
@@ -1585,7 +1611,7 @@
   }
   /* v6 K3: hapus/buang yang tidak bisa dicatat di HP — kotak tetap seperti adanya (tidak berpura-pura terhapus) */
   function belumHapus(apa) {
-    S.hapus[apa] = {pesan: DB.penuh && !DB.rusak ? BELUM_HAPUS_PENUH : BELUM_HAPUS};   // G3-K3-01: muat ulang tidak menolong
+    S.hapus[apa] = {pesan: DB.penuh && !DB.rusak ? (DB.penuhPasti ? BELUM_HAPUS_PENUH : BELUM_HAPUS_MACET) : BELUM_HAPUS};   // G3-K3-01: muat ulang tidak menolong
     gambarNota();
   }
   async function hapus(apa) {
@@ -1953,6 +1979,23 @@
     } catch (e) { return Promise.resolve(kosong); }
   }
   function namaGalat(e) { return String((e && e.name) || '').replace(/[^A-Za-z]/g, '').slice(0, 40); }
+  /* v11 (IS-02): ringkasan perangkat untuk laporan, paling banyak 60 huruf: "Android 14 SM-A266B, Chrome 131",
+     "iPhone iOS 17.4, Safari 17". Tanpa alamat, nama akun, atau isi lain dari peramban. '' = tidak dikenali. */
+  function ringkasUa(u) {
+    u = String(u || '');
+    let os = '';
+    const and = /Android ([\d.]+)(?:; ([^;)]+))?/.exec(u), ios = /(iPhone|iPad)[^)]*? OS (\d+)(?:_(\d+))?/.exec(u);
+    const model = and && and[2] ? and[2].replace(/\s*Build\/.*$/, '').trim() : '';
+    if (and) os = 'Android ' + and[1] + (model && model !== 'K' && model !== 'wv' ? ' ' + model : '');
+    else if (ios) os = ios[1] + ' iOS ' + ios[2] + (ios[3] ? '.' + ios[3] : '');
+    else if (/Windows NT/.test(u)) os = 'Windows';
+    else if (/Mac OS X/.test(u)) os = 'Mac';
+    else if (/Linux/.test(u)) os = 'Linux';
+    const per = [['SamsungBrowser', 'Samsung Internet'], ['EdgA', 'Edge'], ['Edg', 'Edge'], ['OPR', 'Opera'], ['FxiOS', 'Firefox'],
+      ['Firefox', 'Firefox'], ['CriOS', 'Chrome'], ['Chrome', 'Chrome'], ['Version', 'Safari']]
+      .map(([k, n]) => { const m = new RegExp(k + '/(\\d+)').exec(u); return m ? n + ' ' + m[1] : ''; }).filter(Boolean)[0] || '';
+    return [os, per].filter(Boolean).join(', ').replace(/[^A-Za-z0-9 ._,()-]/g, '').slice(0, 60);
+  }
   const dilapor = new Set();
   /* Sekali per sebab per halaman ('macet' | 'penuh' | 'buka'). Hanya halaman v=3 yang dibuka Portal dengan token yang masih
      berlaku. Jawaban Portal diabaikan; galat kirim ditelan (admin tidak perlu tahu, kirim foto tidak ikut tertahan). */
@@ -1966,7 +2009,8 @@
       const ram = Number(navigator.deviceMemory);
       const badan = JSON.stringify({jenis: 'nota-galat', t: p.t, idOutlet: p.o, sebab, tahap: tahap || '', galat,
         terbaca: !!DB.terbaca, tabLain, pakai: simpan.pakai, jatah: simpan.jatah, ram: isFinite(ram) && ram > 0 ? ram : -1,
-        detik: Math.round(performance.now() / 1000), versi: VERSI_KAMERA, hp: /Android|iPhone|iPad|Mobile/i.test(navigator.userAgent || '')});
+        detik: Math.round(performance.now() / 1000), versi: VERSI_KAMERA, hp: /Android|iPhone|iPad|Mobile/i.test(navigator.userAgent || ''),
+        ua: ringkasUa(navigator.userAgent)});
       if (S.p !== p) return;
       await kirimSekali(badan);
     } catch (x) { /* laporan hilang: tidak diulang */ }
@@ -1984,7 +2028,8 @@
     const semua = antreSendiri(), foto = semua.filter(x => x.jenis === 'foto');
     if (S.layar !== 'tunggu') { matikanKamera(); tampil('tunggu'); window.scrollTo(0, 0); }
     $('tunggu-judul').textContent = foto.length ? 'Menunggu ' + foto.length + ' foto terkirim…' : 'Menunggu foto selesai dihapus…';
-    $('tunggu-isi').textContent = (DB.penuh ? 'Memori HP penuh: kosongkan sedikit memori HP supaya fotonya bisa terkirim. ' : '') +
+    $('tunggu-isi').textContent = (DB.penuh ? (DB.penuhPasti ? 'Memori HP penuh: kosongkan sedikit memori HP supaya fotonya bisa terkirim. '
+      : 'Penyimpanan foto di HP ini macet. ') : '') +
       'Halaman ini menutup sendiri sesudah semuanya terkirim. ' + (semua.every(x => HEX16.test(x.pemilik))
       ? 'Kalau terpaksa ditutup, fotonya tetap di HP ini dan terkirim saat foto nota dibuka lagi dari Portal.'
       : 'Jangan tutup halaman ini dulu.');
