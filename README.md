@@ -11,3 +11,11 @@ semua isian (alamat Portal, token foto sekali pakai, faktur) datang dari Portal 
 ke hosting. Foto hanya di memori HP lalu langsung dikirim ke Portal. Sumber dan ujinya: repo privat `jeff-headquarter`,
 folder `bangun/portal-asia-group/kamera-nota/` (yang diunggah hanya `index.html`, `kamera.css`, `kamera.js`, dan sejak
 24 Nov 2026 `cek-stok.html`, `cek-stok.css`, `cek-stok.js` untuk tab Cek stok: foto barang dan jumlah hitung).
+
+## Pembungkus Portal untuk pop up notifikasi (`portal/`)
+
+Halaman yang memuat Portal Asia Group (Apps Script) di iframe penuh layar, supaya Chrome di laptop mau menampilkan pop up
+notifikasi (Chrome menolak izin notifikasi dari bingkai Apps Script). Statis, tanpa pustaka luar, tanpa penyimpanan, tanpa
+data: hanya meminta izin, menampilkan pop up yang dikirim Portal lewat `postMessage`, dan mengabarkan klik balik ke Portal.
+Sumber dan ujinya: repo privat `jeff-headquarter`, folder `bangun/portal-asia-group/pop-up-notif-2026-12-21/pembungkus/`
+(yang diunggah `index.html` dan `ikon.png`), sejak 21 Des 2026.

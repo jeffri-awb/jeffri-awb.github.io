@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="referrer" content="no-referrer">
+<title>Portal Asia Group</title>
+<link rel="icon" href="ikon.png">
+<style>
+  html, body { margin: 0; height: 100%; background: #f1f3f9; overflow: hidden; }
+  iframe { display: block; border: 0; width: 100%; height: 100%; }
+</style>
+</head>
+<body>
+<!--
+  Pembungkus Portal (pop up notifikasi, RANCANGAN bangun/portal-asia-group/pop-up-notif-2026-12-21/RANCANGAN.md).
+  Diterbitkan di https://jeffri-awb.github.io/portal/ (repo jeffri-awb.github.io), terpisah dari Portal.
+
+  Kenapa ada: Portal Apps Script selalu tampil di bingkai googleusercontent, dan Chrome menolak izin notifikasi dari
+  bingkai beralamat lain (diuji 21 Des 2026, pengetahuan/pelajaran/portal-notifikasi-di-luar-portal.md). Halaman ini
+  berada di puncak, jadi ia yang meminta izin dan menampilkan pop up. Portal tetap Portal yang sama, di dalam iframe.
+
+  Pesan (window.postMessage), semuanya {pn: <jenis>, ...}:
+    Portal → sini : halo                         tanya keadaan izin
+                    minta                        minta izin (dikirim sesudah orang menekan Nyalakan di Portal)
+                    tampil {id, judul, isi, tag} tampilkan satu pop up
+    sini → Portal : izin {izin}                  'default' | 'granted' | 'denied' | 'tidak' (perangkat tidak didukung)
+                    klik {id}                    pop up itu diklik
+  Hanya pesan dari bingkai Portal di dalam iframe ini yang dilayani, dan jawaban hanya dikirim ke bingkai itu.
+  Tanpa penyimpanan, tanpa jaringan selain Portal sendiri. ES5 saja (sebagian staf memakai Chrome 109).
+-->
+<iframe id="portal" title="Portal Asia Group" allow="clipboard-read; clipboard-write; camera; microphone; geolocation; fullscreen; autoplay"></iframe>
+<script>
+(function () {
+  'use strict';
+  var PORTAL = 'https://script.google.com/macros/s/AKfycbznOMqG9zHrCGYgCdYcD-2GACR8JU_I1gacUsw3fAA53HzXov8iR23bsdUdFA7RcS70xw/exec';
+  /* bingkai kode Portal: n-<sidik>-<nomor>-script.googleusercontent.com */
+  var ASAL_PORTAL = /^https:\/\/n-[a-z0-9]+-[a-z0-9]+-script\.googleusercontent\.com$/;
+  var bingkai = document.getElementById('portal');
+  bingkai.src = PORTAL + (location.search || '') + (location.hash || '');
+
+  /* HP dan tablet: pop up desktop tidak didukung (Android menolak new Notification, iPhone hanya aplikasi layar utama).
+     Di sana WhatsApp tetap jalurnya. */
+  function didukung() {
+    if (!('Notification' in window) || typeof Notification.requestPermission !== 'function') return false;
+    var ua = navigator.userAgent || '';
+    if (/Android|iPhone|iPad|iPod|Mobile/i.test(ua)) return false;
+    if (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1) return false;   /* iPad yang mengaku Mac */
+    return true;
+  }
+  function izin() { return didukung() ? Notification.permission : 'tidak'; }
+
+  /* pengirim harus jendela di dalam iframe ini (bingkai Portal bersarang dua lapis di bawahnya) */
+  function dariPortal(e) {
+    if (!ASAL_PORTAL.test(e.origin)) return false;
+    try {
+      for (var w = e.source, n = 0; w && n < 6; w = w.parent, n++) {
+        if (w === bingkai.contentWindow) return true;
+        if (w === w.parent) break;
+      }
+    } catch (er) { return false; }
+    return false;
+  }
+  function jawab(e, m) { try { e.source.postMessage(m, e.origin); } catch (er) { /* bingkai sudah pergi */ } }
+  function teks(v, maks) { return String(v == null ? '' : v).replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, maks); }
+
+  var terakhir = null;   /* sumber pesan terakhir, untuk mengabarkan klik */
+  window.addEventListener('message', function (e) {
+    var d = e.data;
+    if (!d || typeof d !== 'object' || typeof d.pn !== 'string' || !dariPortal(e)) return;
+    terakhir = {source: e.source, origin: e.origin};
+    if (d.pn === 'halo') { jawab(e, {pn: 'izin', izin: izin()}); return; }
+    if (d.pn === 'minta') {
+      if (!didukung()) { jawab(e, {pn: 'izin', izin: 'tidak'}); return; }
+      var sudah = false;   /* Chrome baru memanggil callback DAN menepati Promise: jawab sekali saja */
+      var selesai = function (r) { if (sudah) return; sudah = true; jawab(e, {pn: 'izin', izin: r || Notification.permission}); };
+      try {
+        var p = Notification.requestPermission(selesai);   /* bentuk lama (callback) dan baru (Promise) */
+        if (p && typeof p.then === 'function') p.then(selesai, function () { selesai(); });
+      } catch (er) { selesai(); }
+      return;
+    }
+    if (d.pn === 'tampil') {
+      if (izin() !== 'granted') { jawab(e, {pn: 'izin', izin: izin()}); return; }
+      var id = teks(d.id, 120), judul = teks(d.judul, 80) || 'Portal Asia Group';
+      try {
+        var n = new Notification(judul, {body: teks(d.isi, 180), tag: teks(d.tag, 60) || id, icon: 'ikon.png', lang: 'id'});
+        n.onclick = function () {
+          try { window.focus(); } catch (er) { /* */ }
+          var t = terakhir;
+          if (t) { try { t.source.postMessage({pn: 'klik', id: id}, t.origin); } catch (er) { /* */ } }
+          n.close();
+        };
+      } catch (er) { /* perangkat menolak membuat pop up: diam, Portal tetap punya daftar kabarnya */ }
+    }
+  });
+})();
+</script>
+</body>
+</html>
