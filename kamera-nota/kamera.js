@@ -66,7 +66,14 @@
    Kini "penuh" hanya bila galatnya QuotaExceededError atau pemakaian situs ≥ 90% jatahnya (navigator.storage.estimate);
    selain itu "Penyimpanan foto di HP ini macet" tanpa suruhan menghapus, dilaporkan sebab macet tahap tulis. Perilakunya
    sama (foto baru tetap dikirim langsung, foto di HP menunggu). Laporan membawa ringkasan perangkat (ua: OS, model, peramban
-   dan versi utamanya) supaya merek HP terlihat di Log. */
+   dan versi utamanya) supaya merek HP terlihat di Log.
+   v12 (25 Des 2026, audit penuh KM1-01, KM1-03, KM1-06, KM1-07): 118 laporan "Penyimpanan foto di HP macet" (18–23 Des) ternyata
+   alarm palsu. Safari di tab Pribadi menolak menyimpan berkas berbentuk Blob ("Blobs are not supported in private browsing yet",
+   WebKit), halaman melapor macet, lalu bentuk kedua (ArrayBuffer) berhasil dan fotonya terkirim. Kini fotonya disimpan sebagai
+   ArrayBuffer sejak awal (pembaca antrean sudah menerima dua bentuk itu sejak v6), jadi yang dilaporkan hanya yang sungguh gagal.
+   Tab Pribadi dikenali dari Blob kecil yang ditolak: di sana simpanannya hilang begitu tab ditutup, jadi halaman tidak lagi
+   berjanji "fotonya tetap di HP ini". ‹ Kembali di layar kirim bertanya dulu bila fotonya belum terkirim. Kamera yang gagal
+   menyala menyebut sebabnya dengan benar dan ikut dilaporkan (sebab kamera), supaya jumlah HP yang kena terbaca di Log. */
 (() => {
   const UJI = window.__ujiKameraNota || {};            // hanya diisi uji otomatis, untuk memperpendek jeda
   const $ = id => document.getElementById(id);
@@ -158,10 +165,13 @@
   const KARTU_MACET = ['Penyimpanan foto di HP ini macet',
     'Foto tetap bisa diambil dan langsung dikirim. Supaya lancar lagi, tutup tab Kamera nota yang lain, lalu muat ulang halaman ini.'];
   const KIRIM_MACET = 'Penyimpanan HP macet: foto dikirim langsung';
+  /* v12: tab Pribadi (Safari): simpanannya hilang begitu tab ditutup */
+  const PITA_PRIBADI = 'Halaman ini dibuka di tab Pribadi. Jangan tutup sampai fotonya terkirim. Lain kali buka Portal di tab biasa.';
+  const TUNGGU_PRIBADI = 'Jangan tutup halaman ini dulu. Halaman ini dibuka di tab Pribadi, jadi fotonya hilang kalau ditutup.';
   /* v11 (IS-02): tulisan ditolak tanpa bukti memori penuh = macet, bukan penuh; tanpa suruhan menghapus video */
   const BELUM_HAPUS_MACET = 'Belum bisa dihapus: penyimpanan foto di HP ini macet. Coba lagi sebentar lagi.';
   const PENUH_BATAS = 0.9;                             // pemakaian situs ≥ 90% jatahnya = memori HP penuh
-  const VERSI_KAMERA = 'k11', KANAL_TAB = 'kamera-nota-tab', TUNGGU_TAB = UJI.tungguTab || 500;
+  const VERSI_KAMERA = 'k12', KANAL_TAB = 'kamera-nota-tab', TUNGGU_TAB = UJI.tungguTab || 500;
 
   const S = {
     p: null,                       // fragmen yang sudah diperiksa (v=2 atau v=3)
@@ -394,7 +404,8 @@
   /* penuhPasti (v11, IS-02): penolakan itu memang karena memori penuh (QuotaExceededError, atau pemakaian situs ≥ 90%).
      false = penyimpanan macet: perilakunya sama dengan penuh, kalimatnya tidak menyuruh mengosongkan memori HP. */
   /* sebabBuka (v10): kenapa pembukaan terakhir gagal ('waktu' | 'blokir' | nama galat | 'tidak-ada'), untuk laporan */
-  const DB = {db: null, buka: null, pernah: false, rusak: false, terbaca: false, penuh: false, penuhPasti: false, sebabBuka: ''};
+  const DB = {db: null, buka: null, pernah: false, rusak: false, terbaca: false, penuh: false, penuhPasti: false, sebabBuka: '',
+    sementara: null};                                  // v12: true = tab Pribadi (Blob ditolak), null = belum dicek
   function idbBuka() {
     if (DB.buka) return DB.buka;
     DB.buka = new Promise(res => {
@@ -525,6 +536,25 @@
   /* put yang berhasil = ada ruang lagi (G3-K3-01); delete tidak membuktikan apa pun karena tidak butuh ruang */
   const idbTaruh = x => idbKerja('readwrite', st => { st.put(x); }).then(() => { DB.penuh = false; });
   const idbBuang = id => idbKerja('readwrite', st => { st.delete(id); });
+  /* v12 (KM1-01): sekali per halaman, sesudah ada foto di HP. Blob satu huruf ditulis lalu dihapus di transaksi yang sama, jadi
+     tidak pernah ada sisanya. Ditolak = tab Pribadi. Bukan kegagalan (fotonya sendiri sudah tersimpan), jadi tidak dilaporkan. */
+  function cekSementara() {
+    if (DB.sementara !== null || !DB.db) return;
+    DB.sementara = false;
+    idbKerjaSekali('readwrite', st => {
+      st.put({idFoto: 'cek-blob', blob: new Blob(['x'], {type: 'image/jpeg'})});
+      try { st.delete('cek-blob'); } catch (e) { /* transaksinya sudah dibatalkan oleh put di atas: onabort yang menjawab */ }
+    }).catch(e => {
+      if (e && e.name === 'QuotaExceededError') return;
+      if (!e || (!e.dariTransaksi && e.name !== 'DataCloneError')) { DB.sementara = null; return; }   // koneksi putus: dicek lagi nanti
+      /* pembanding: isi yang sama sebagai ArrayBuffer. Ikut ditolak = memorinya yang bermasalah, bukan tab Pribadi */
+      idbKerjaSekali('readwrite', st => { st.put({idFoto: 'cek-blob', blob: new Uint8Array([120]).buffer}); st.delete('cek-blob'); }).then(() => {
+        DB.sementara = true;
+        if (S.p) segarkan();
+        if (S.menungguTutup) layarTunggu();
+      }, () => { /* tetap false: penuh atau macet sudah punya kalimatnya sendiri */ });
+    });
+  }
   /* Baca-ubah-tulis dalam SATU transaksi (atomik terhadap tab lain): ubah(x) → item baru (ditulis), null (dihapus),
      atau undefined (dibiarkan). Hasil {sebelum, sesudah}. */
   function idbUbah(id, ubah) {
@@ -555,6 +585,7 @@
        (kotak "Belum terkirim" + kartu Muat ulang), jadi salinan lama tidak lagi tampil sebagai "Mengirim…" */
     try { semua = await idbSemua(); } catch (e) { return S.antre; }
     DB.terbaca = true;
+    if (Array.isArray(semua) && semua.length) cekSementara();
     S.antre = (Array.isArray(semua) ? semua : []).filter(x => sahItem(x) && !S.lepas.has(x.idFoto))
       .sort((a, b) => (Number(a.dibuat) - Number(b.dibuat)) || (Number(a.urut) - Number(b.urut)));
     const masih = new Set(S.antre.map(x => x.idFoto));
@@ -821,6 +852,7 @@
     if (nCabang) baris.push(['', nCabang + ' foto cabang lain menunggu dikirim. Terkirim saat foto nota cabang itu dibuka dari Portal.']);
     if (nGagal) baris.push(['bahaya', nGagal + ' foto faktur lain belum tersimpan. Buka fakturnya dari Portal untuk memperbaiki.']);
     if (nTinggal) baris.push(['', nTinggal + ' foto tertinggal di HP ini tidak dikirim karena tidak bisa dipastikan dari akun ini. Terhapus sendiri sesudah 3 hari.']);
+    if (DB.sementara && !DB.penuh && !S.tokenMati && antreSendiri().some(x => x.jenis === 'foto')) baris.push(['bahaya', PITA_PRIBADI]);
     if (S.kedaluwarsa) baris.push(['', S.kedaluwarsa + ' foto lama (lebih dari 3 hari) tidak terkirim dan sudah dihapus dari HP ini. Foto ulang kalau masih perlu.']);
     gantiIsi(pita, 'pita', baris.map(([k, t]) => el('p', k, t)));
     pita.hidden = !baris.length;
@@ -832,11 +864,11 @@
     $('t-muat-ulang').hidden = !kartuRusak;
     $('t-tutup3').hidden = kartuRusak;
     if (kartuToken) {
-      const bercap = tunggu.every(x => HEX16.test(x.pemilik));
+      const bercap = tunggu.every(x => HEX16.test(x.pemilik)) && !DB.sementara;
       $('kartu-judul').textContent = 'Buka lagi dari Portal — ' + tunggu.length + ' foto menunggu dikirim';
       $('kartu-isi').textContent = 'Tutup halaman ini, kembali ke Portal, lalu pilih notanya lagi. ' + (bercap
         ? 'Fotonya tetap di HP ini dan terkirim sesudah halaman dibuka lagi.'
-        : 'Foto yang belum terkirim perlu difoto ulang sesudah dibuka lagi.');
+        : 'Foto yang belum terkirim perlu difoto ulang sesudah dibuka lagi.' + (DB.sementara ? ' Buka Portal di tab biasa, bukan Pribadi.' : ''));
     } else if (kartuRusak) {
       $('kartu-judul').textContent = (macet ? KARTU_MACET : KARTU_RUSAK)[0];
       $('kartu-isi').textContent = (macet ? KARTU_MACET : KARTU_RUSAK)[1];
@@ -920,7 +952,7 @@
     kembalikanFokus(popKembali);
     if (jalankan && t) t();
   }
-  let tanyaApa = '', tanyaBuangId = '', tanyaKembali = null;
+  let tanyaApa = '', tanyaBuangId = '', tanyaKembali = null, tanyaLanjut = null;
   function bukaTanya(judul, isi, tombolTeks) {
     tanyaKembali = document.activeElement;
     $('tanya-judul').textContent = judul;
@@ -946,9 +978,11 @@
   function tutupTanya(setuju) {
     if ($('tanya').hidden) return;
     $('tanya').hidden = true;
-    const apa = tanyaApa, id = tanyaBuangId;
+    const apa = tanyaApa, id = tanyaBuangId, lanjut = tanyaLanjut;
     tanyaApa = '';
     tanyaBuangId = '';
+    tanyaLanjut = null;
+    if (setuju && lanjut) return lanjut();
     if (setuju && id) return buangItem(apa, id);
     if (setuju && apa) return hapusPilih(apa);
     kembalikanFokus(tanyaKembali);
@@ -1099,7 +1133,7 @@
     const nomor = S.nomorKamera, rana = $('kam-rana');
     rana.disabled = true;
     ket('Menyalakan kamera…');
-    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return kameraGagal('');
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return kameraGagal('tanpa');
     let st;
     try {
       st = await mintaKameraHP();
@@ -1247,11 +1281,16 @@
     /* v3 (BUILD v405 § 7): kalimat pendek, tanpa petunjuk ikon gembok (itu cara di komputer). HP bisa menolak
        kamera saat aplikasi lain merekam suara (uji Pekanbaru 16 Okt 12.12). */
     const ditolak = nama === 'NotAllowedError' || nama === 'SecurityError';
-    $('tolak-judul').textContent = ditolak ? 'Kamera belum bisa dibuka' : 'Kamera belum menyala';
-    $('tolak-isi').textContent = ditolak
-      ? 'HP menolak kamera. Coba lagi, atau pakai kamera bawaan HP.'
-      : 'Kamera sedang dipakai aplikasi lain. Coba lagi, atau pakai kamera bawaan HP.';
+    /* v12 (KM1-07): "dipakai aplikasi lain" hanya bila memang begitu; peramban tanpa kamera dan HP tanpa kamera disebut apa adanya */
+    const kosong = nama === 'NotFoundError' || nama === 'DevicesNotFoundError' || nama === 'OverconstrainedError';
+    $('tolak-judul').textContent = ditolak || nama === 'tanpa' ? 'Kamera belum bisa dibuka' : kosong ? 'Kamera tidak ditemukan' : 'Kamera belum menyala';
+    $('tolak-isi').textContent = nama === 'tanpa'
+      ? 'Peramban ini belum bisa membuka kamera. Pakai kamera bawaan HP, atau buka lagi dari Portal di Chrome atau Safari.'
+      : ditolak ? 'HP menolak kamera. Coba lagi, atau pakai kamera bawaan HP.'
+        : kosong ? 'Tidak ada kamera yang bisa dipakai halaman ini. Pakai kamera bawaan HP.'
+          : 'Kamera sedang dipakai aplikasi lain. Coba lagi, atau pakai kamera bawaan HP.';
     tampil('tolak');
+    laporGalat('kamera', 'nyala', {name: nama === 'tanpa' ? 'TanpaKamera' : nama || 'TidakDikenal'});   // v12 (KM1-06)
   }
 
   /* ---------- foto: potong isi kotak, perkecil, JPEG ≤ 330 KB ---------- */
@@ -1283,6 +1322,16 @@
       if (b.size <= BITA_MAKS || putaran >= 4) return {blob: b, w: c.width, h: c.height};
       c = potong(c, 0, 0, c.width, c.height, 0.8);   // masih terlalu besar: perkecil sisi 20% lalu ulangi
     }
+  }
+  /* Blob.arrayBuffer belum ada di Safari 13 ke bawah */
+  function blobKeIsi(b) {
+    if (typeof b.arrayBuffer === 'function') return b.arrayBuffer();
+    return new Promise((res, rej) => {
+      const r = new FileReader();
+      r.onload = () => (r.result instanceof ArrayBuffer ? res(r.result) : rej(new Error('baca')));
+      r.onerror = () => rej(r.error || new Error('baca'));
+      r.readAsArrayBuffer(b);
+    });
   }
   function blobKeDataUrl(b) {
     return new Promise((res, rej) => {
@@ -1343,21 +1392,22 @@
       /* foto nota selalu set baru (v7: lembar tambahan = set nota Portal); foto barang memakai set nota sekarang
          (termasuk nota yang masih antre) */
       idSet: apa === 'nota' ? (tambah ? S.set : idAcak()) : setSekarang() || idAcak(),
-      idOutlet: S.p.o, faktur: S.p.f, tanggal: S.p.tgl, w: hasil.w, h: hasil.h, sumber, blob: hasil.blob,
+      idOutlet: S.p.o, faktur: S.p.f, tanggal: S.p.tgl, w: hasil.w, h: hasil.h, sumber, blob: null,
       dibuat: Date.now(), urut: ++S.urut, pemilik: S.pemilik || '', tab: S.tab, status: 'antre', percobaan: 0, lagiPada: 0,
       sebab: '', kode: '', pesan: ''};
     try {
+      /* v12 (KM1-01): isi berkasnya (ArrayBuffer), bukan Blob: Safari lama dan Safari di tab Pribadi menolak Blob */
+      x.blob = await blobKeIsi(hasil.blob);
       await idbTaruh(x);
     } catch (e) {
-      /* Safari lama tidak bisa menyimpan Blob: simpan isinya; tetap gagal (penuh) → jalur v5, foto tidak hilang (A8).
-         G3-K3-01: memori HP penuh tidak lagi menandai rusak, jadi faktur yang masih punya foto di HP pun lewat sini. */
-      try { x.blob = await hasil.blob.arrayBuffer(); await idbTaruh(x); } catch (e2) {
-        matikanKamera();
-        /* v6 K3: koneksi putus (rusak) dan faktur ini masih punya foto antre → jalur v5 akan mengacak urutan per faktur */
-        if (perluMuatUlang()) return butuhMuatUlang();
-        return olahSinkronBlob(hasil, sumber, apa, false, DB.penuh && !DB.rusak);   // G3-K3-01: memori HP penuh
-      }
+      /* gagal (penuh, macet) → jalur v5, foto tidak hilang (A8). G3-K3-01: memori HP penuh tidak lagi menandai rusak, jadi
+         faktur yang masih punya foto di HP pun lewat sini. */
+      matikanKamera();
+      /* v6 K3: koneksi putus (rusak) dan faktur ini masih punya foto antre → jalur v5 akan mengacak urutan per faktur */
+      if (perluMuatUlang()) return butuhMuatUlang();
+      return olahSinkronBlob(hasil, sumber, apa, false, DB.penuh && !DB.rusak);   // G3-K3-01: memori HP penuh
     }
+    cekSementara();
     const lama = S.ganti[apa];
     S.ganti[apa] = '';
     if (lama) { try { await idbBuang(lama); } catch (e) { /* tinggal tampil sebagai foto gagal */ } }
@@ -1997,7 +2047,7 @@
     return [os, per].filter(Boolean).join(', ').replace(/[^A-Za-z0-9 ._,()-]/g, '').slice(0, 60);
   }
   const dilapor = new Set();
-  /* Sekali per sebab per halaman ('macet' | 'penuh' | 'buka'). Hanya halaman v=3 yang dibuka Portal dengan token yang masih
+  /* Sekali per sebab per halaman ('macet' | 'penuh' | 'buka' | v12 'kamera'). Hanya halaman v=3 yang dibuka Portal dengan token yang masih
      berlaku. Jawaban Portal diabaikan; galat kirim ditelan (admin tidak perlu tahu, kirim foto tidak ikut tertahan). */
   async function laporGalat(sebab, tahap, e) {
     const p = S.p;
@@ -2030,7 +2080,7 @@
     $('tunggu-judul').textContent = foto.length ? 'Menunggu ' + foto.length + ' foto terkirim…' : 'Menunggu foto selesai dihapus…';
     $('tunggu-isi').textContent = (DB.penuh ? (DB.penuhPasti ? 'Memori HP penuh: kosongkan sedikit memori HP supaya fotonya bisa terkirim. '
       : 'Penyimpanan foto di HP ini macet. ') : '') +
-      'Halaman ini menutup sendiri sesudah semuanya terkirim. ' + (semua.every(x => HEX16.test(x.pemilik))
+      'Halaman ini menutup sendiri sesudah semuanya terkirim. ' + (DB.sementara ? TUNGGU_PRIBADI : semua.every(x => HEX16.test(x.pemilik))
       ? 'Kalau terpaksa ditutup, fotonya tetap di HP ini dan terkirim saat foto nota dibuka lagi dari Portal.'
       : 'Jangan tutup halaman ini dulu.');
   }
@@ -2236,7 +2286,14 @@
   });
   $('n-kembali').addEventListener('click', tutupAman);
   $('n-selesai').addEventListener('click', () => { if (adaTampil('nota') && adaTampil('barang') && !S.sibukHapus) tutupAman(); });
-  $('t-kembali').addEventListener('click', () => { if (!S.sibuk) { simpanRagu(); layarNota(true); } });
+  /* v12 (KM1-03): di jalur kirim langsung fotonya hanya ada di halaman ini; ‹ Kembali membuangnya, jadi bertanya dulu */
+  $('t-kembali').addEventListener('click', () => {
+    if (S.sibuk) return;
+    const kembali = () => { simpanRagu(); layarNota(true); };
+    if (!S.foto) return kembali();
+    bukaTanya('Foto belum terkirim', 'Kalau kembali sekarang, foto ini dibuang dan harus difoto ulang.', 'Buang foto');
+    tanyaLanjut = kembali;
+  });
   $('t-tolak-kembali').addEventListener('click', () => layarNota(true));
   $('t-tutup').addEventListener('click', tutupHalaman);
   $('t-tutup2').addEventListener('click', tutupHalaman);
