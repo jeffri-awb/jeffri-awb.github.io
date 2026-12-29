@@ -84,7 +84,8 @@
       if (izin() !== 'granted') { jawab(e, {pn: 'izin', izin: izin()}); return; }
       var id = teks(d.id, 120), judul = teks(d.judul, 80) || 'Portal Asia Group';
       try {
-        var n = new Notification(judul, {body: teks(d.isi, 180), tag: teks(d.tag, 60) || id, icon: 'ikon.png', lang: 'id'});
+        /* renotify: pengingat ulang untuk ajuan yang sama menggantikan pop up lamanya dan berbunyi lagi (audit penuh P3B-06) */
+        var n = new Notification(judul, {body: teks(d.isi, 180), tag: teks(d.tag, 60) || id, renotify: true, icon: 'ikon.png', lang: 'id'});
         n.onclick = function () {
           try { window.focus(); } catch (er) { /* */ }
           var t = terakhir;
